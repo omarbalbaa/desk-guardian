@@ -48,8 +48,8 @@ class ArabicGuardian(GuardianRuntime):
         try:
             self.speak_arabic(text)
         except Exception as error:
-            print(f"[arabic tts error] {error}; using English system speech")
-            self.publish_message(self.english_fallback(payload))
+            print(f"[arabic tts error] {error}; using Arabic system speech")
+            self.publish_message(text, voice_language="ar")
         else:
             print(f"[tts:orpheus] Arabic audio played with voice '{self.tts_voice}'")
             self.publish_message(text, speak=False)

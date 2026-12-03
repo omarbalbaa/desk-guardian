@@ -9,7 +9,11 @@ from unittest.mock import Mock, patch
 
 import guardian as entrypoint
 from guardian_english import EnglishGuardian, english_fallback
-from guardian_shared import GuardianRuntime, play_orpheus_wav
+from guardian_shared import (
+    GuardianRuntime,
+    find_arabic_voice,
+    play_orpheus_wav,
+)
 
 
 class GuardianMessageTests(unittest.TestCase):
@@ -178,13 +182,14 @@ class GuardianMessageTests(unittest.TestCase):
     def test_shutdown_drains_and_speaks_every_queued_message(self):
         engine = SimpleNamespace(
             setProperty=Mock(),
+            getProperty=Mock(return_value="default"),
             say=Mock(),
             runAndWait=Mock(),
         )
         guardian = GuardianRuntime.__new__(GuardianRuntime)
         guardian.speech = queue.Queue()
-        guardian.speech.put("First message")
-        guardian.speech.put("Second message")
+        guardian.speech.put(("First message", None))
+        guardian.speech.put(("Second message", None))
         guardian.request_lock = threading.Lock()
         guardian.shutdown_lock = threading.Lock()
         guardian.closing = False
@@ -205,6 +210,83 @@ class GuardianMessageTests(unittest.TestCase):
         self.assertEqual(engine.runAndWait.call_count, 2)
         self.assertFalse(guardian.speech_thread.is_alive())
         self.assertEqual(guardian.speech.unfinished_tasks, 0)
+
+    def test_speech_worker_selects_an_arabic_system_voice(self):
+        arabic_voice = SimpleNamespace(
+            id="arabic-voice",
+            name="Arabic",
+            languages=[b"\x05ar-SA"],
+        )
+        engine = SimpleNamespace(
+            setProperty=Mock(),
+            getProperty=Mock(
+                side_effect=lambda name: (
+                    "default" if name == "voice" else [arabic_voice]
+                )
+            ),
+            say=Mock(),
+            runAndWait=Mock(),
+        )
+        guardian = GuardianRuntime.__new__(GuardianRuntime)
+        guardian.speech = queue.Queue()
+        guardian.speech.put(("مرحباً يا أليكس", "ar"))
+        guardian.speech.put(None)
+
+        with patch(
+            "guardian_shared.pyttsx3",
+            SimpleNamespace(init=Mock(return_value=engine)),
+        ), redirect_stdout(StringIO()):
+            guardian._speech_worker()
+
+        engine.setProperty.assert_any_call("voice", "arabic-voice")
+        engine.say.assert_called_once_with("مرحباً يا أليكس")
+
+    def test_missing_arabic_system_voice_is_reported(self):
+        engine = SimpleNamespace(
+            getProperty=Mock(return_value=[
+                SimpleNamespace(id="english", name="English", languages=[b"\x05en-US"])
+            ])
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "No Arabic system speech voice"):
+            find_arabic_voice(engine)
+
+    def test_sapi_missing_arabic_voice_uses_windows_onecore(self):
+        engine = SimpleNamespace(
+            setProperty=Mock(),
+            getProperty=Mock(
+                side_effect=lambda name: (
+                    "default"
+                    if name == "voice"
+                    else [
+                        SimpleNamespace(
+                            id="english",
+                            name="English",
+                            languages=["en-US"],
+                        )
+                    ]
+                )
+            ),
+            say=Mock(),
+            runAndWait=Mock(),
+        )
+        guardian = GuardianRuntime.__new__(GuardianRuntime)
+        guardian.speech = queue.Queue()
+        guardian.speech.put(("مرحباً يا عمر", "ar"))
+        guardian.speech.put(None)
+
+        with (
+            patch(
+                "guardian_shared.pyttsx3",
+                SimpleNamespace(init=Mock(return_value=engine)),
+            ),
+            patch("guardian_shared.speak_arabic_onecore") as speak_onecore,
+            redirect_stdout(StringIO()),
+        ):
+            guardian._speech_worker()
+
+        speak_onecore.assert_called_once_with("مرحباً يا عمر")
+        engine.say.assert_not_called()
 
 
 class EntryPointTests(unittest.TestCase):

@@ -2,6 +2,7 @@ import json
 import math
 import os
 import queue
+import re
 import sys
 import tempfile
 import threading
@@ -24,6 +25,57 @@ MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 MAX_COMPLETION_TOKENS = 1024
 
 
+def find_arabic_voice(engine):
+    language_pattern = re.compile(
+        r"(?:^|[^a-z])(?:ar(?:[-_]|$)|arabic)(?:[^a-z]|$)",
+        re.IGNORECASE,
+    )
+    for voice in engine.getProperty("voices"):
+        details = [str(getattr(voice, "id", "")), str(getattr(voice, "name", ""))]
+        for voice_language in getattr(voice, "languages", ()):
+            if isinstance(voice_language, bytes):
+                voice_language = voice_language.decode("utf-8", errors="ignore")
+            details.append(str(voice_language))
+        if any(language_pattern.search(detail) for detail in details):
+            return voice.id
+    raise RuntimeError(
+        "No Arabic system speech voice is installed. "
+        "Install an Arabic Windows speech voice and try again."
+    )
+
+
+def play_wav_file(audio_path, label):
+    import winsound
+
+    with wave.open(audio_path, "rb") as audio_file:
+        frame_count = audio_file.getnframes()
+        frame_rate = audio_file.getframerate()
+        channels = audio_file.getnchannels()
+        sample_width = audio_file.getsampwidth()
+        if audio_file.getcomptype() != "NONE" or frame_count == 0:
+            raise RuntimeError("Speech engine returned an empty or unsupported WAV file")
+        if not 8000 <= frame_rate <= 192000:
+            raise RuntimeError(
+                f"Speech WAV has an implausible sample rate ({frame_rate} Hz)"
+            )
+        if channels not in (1, 2) or sample_width not in (1, 2, 3, 4):
+            raise RuntimeError(
+                "Speech WAV has unsupported PCM parameters "
+                f"({channels} channels, {sample_width} bytes per sample)"
+            )
+        duration = frame_count / frame_rate
+        if duration > 60:
+            raise RuntimeError(
+                f"Speech WAV duration is implausible ({duration:.1f}s)"
+            )
+    print(
+        f"[tts:{label}] Playing {duration:.1f}s WAV "
+        f"({os.path.getsize(audio_path)} bytes, "
+        f"{frame_rate} Hz, {channels} channel(s), {sample_width * 8}-bit PCM)"
+    )
+    winsound.PlaySound(audio_path, winsound.SND_FILENAME)
+
+
 def play_orpheus_wav(client, model, voice, text, label):
     if os.name != "nt":
         raise RuntimeError("Orpheus WAV playback is currently supported on Windows")
@@ -35,38 +87,51 @@ def play_orpheus_wav(client, model, voice, text, label):
         response_format="wav",
     )
 
-    import winsound
-
     with tempfile.TemporaryDirectory() as temp_dir:
         audio_path = os.path.join(temp_dir, "guardian-speech.wav")
         response.write_to_file(audio_path)
-        with wave.open(audio_path, "rb") as audio_file:
-            frame_count = audio_file.getnframes()
-            frame_rate = audio_file.getframerate()
-            channels = audio_file.getnchannels()
-            sample_width = audio_file.getsampwidth()
-            if audio_file.getcomptype() != "NONE" or frame_count == 0:
-                raise RuntimeError("Orpheus returned an empty or unsupported WAV file")
-            if not 8000 <= frame_rate <= 192000:
-                raise RuntimeError(
-                    f"Orpheus WAV has an implausible sample rate ({frame_rate} Hz)"
-                )
-            if channels not in (1, 2) or sample_width not in (1, 2, 3, 4):
-                raise RuntimeError(
-                    "Orpheus WAV has unsupported PCM parameters "
-                    f"({channels} channels, {sample_width} bytes per sample)"
-                )
-            duration = frame_count / frame_rate
-            if duration > 60:
-                raise RuntimeError(
-                    f"Orpheus WAV duration is implausible ({duration:.1f}s)"
-                )
-        print(
-            f"[tts:{label}] Playing {duration:.1f}s WAV "
-            f"({os.path.getsize(audio_path)} bytes, "
-            f"{frame_rate} Hz, {channels} channel(s), {sample_width * 8}-bit PCM)"
-        )
-        winsound.PlaySound(audio_path, winsound.SND_FILENAME)
+        play_wav_file(audio_path, label)
+
+
+async def _synthesize_with_onecore(text):
+    from winrt.windows.media.speechsynthesis import SpeechSynthesizer
+    from winrt.windows.storage.streams import DataReader
+
+    voices = [
+        voice
+        for voice in SpeechSynthesizer.all_voices
+        if voice.language.lower().startswith("ar")
+    ]
+    if not voices:
+        raise RuntimeError("Windows OneCore has no installed Arabic speech voices")
+
+    voice = next(
+        (candidate for candidate in voices if candidate.language.lower() == "ar-sa"),
+        voices[0],
+    )
+    synthesizer = SpeechSynthesizer()
+    synthesizer.voice = voice
+    stream = await synthesizer.synthesize_text_to_stream_async(text)
+    reader = DataReader(stream.get_input_stream_at(0))
+    await reader.load_async(stream.size)
+    audio_data = bytearray(stream.size)
+    reader.read_bytes(audio_data)
+    return voice.display_name, bytes(audio_data)
+
+
+def speak_arabic_onecore(text):
+    if os.name != "nt":
+        raise RuntimeError("Windows OneCore speech is only available on Windows")
+
+    import asyncio
+
+    voice_name, audio_data = asyncio.run(_synthesize_with_onecore(text))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        audio_path = os.path.join(temp_dir, "guardian-arabic-local.wav")
+        with open(audio_path, "wb") as audio_file:
+            audio_file.write(audio_data)
+        print(f"[tts:onecore] Using installed Arabic voice '{voice_name}'")
+        play_wav_file(audio_path, "onecore-arabic")
 
 
 class GuardianRuntime:
@@ -163,13 +228,13 @@ class GuardianRuntime:
     def deliver_message(self, event, payload, text):
         raise NotImplementedError
 
-    def publish_message(self, text, speak=True):
+    def publish_message(self, text, speak=True, voice_language=None):
         with self.recent_lock:
             self.recent.append(text)
             del self.recent[:-20]
         print(f"[guardian] {text}")
         if speak:
-            self.speech.put(text)
+            self.speech.put((text, voice_language))
 
     def ask(self, event, **ctx):
         if self.closing:
@@ -201,22 +266,43 @@ class GuardianRuntime:
 
     def _speech_worker(self):
         engine = None
+        default_voice = None
         if pyttsx3:
             try:
                 engine = pyttsx3.init()
                 engine.setProperty("rate", 175)
+                default_voice = engine.getProperty("voice")
             except Exception as error:
                 print(f"[tts disabled] {error}")
         while True:
-            text = self.speech.get()
+            item = self.speech.get()
             try:
-                if text is None:
+                if item is None:
                     return
+                text, voice_language = item
                 if engine:
+                    try:
+                        voice_id = (
+                            find_arabic_voice(engine)
+                            if voice_language == "ar"
+                            else default_voice
+                        )
+                    except RuntimeError as error:
+                        if voice_language != "ar":
+                            raise
+                        print(
+                            f"[tts:system] {error}; trying Windows OneCore speech"
+                        )
+                        speak_arabic_onecore(text)
+                        continue
+                    if voice_id:
+                        engine.setProperty("voice", voice_id)
                     print("[tts:system] Playing queued message")
                     engine.say(text)
                     engine.runAndWait()
                     print("[tts:system] Playback finished")
+                elif voice_language == "ar":
+                    speak_arabic_onecore(text)
                 else:
                     print(f"[tts unavailable] Could not speak: {text}")
             except Exception as error:

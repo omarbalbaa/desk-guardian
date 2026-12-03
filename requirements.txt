@@ -2,3 +2,5 @@ pyserial
 groq
 python-dotenv
 pyttsx3
+winrt-Windows.Media.SpeechSynthesis; sys_platform == "win32"
+winrt-Windows.Storage.Streams; sys_platform == "win32"

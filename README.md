@@ -36,7 +36,11 @@ python guardian.py --port COM5 --name Alex --next-break-minutes 25 --language ar
 English speech uses `canopylabs/orpheus-v1-english`; if Orpheus or WAV playback
 fails, the same message is spoken with the local system voice through
 `pyttsx3`. Arabic speech uses `canopylabs/orpheus-arabic-saudi`; if it fails,
-GPT-OSS generates an English version and the local system voice speaks it.
+the original Arabic message is spoken with `pyttsx3`, which automatically
+selects an installed Arabic SAPI voice. If Windows has the Arabic voice under
+its newer OneCore speech system instead, the app uses Windows Runtime speech
+locally. It prefers the Saudi voice when available. If neither system exposes
+an Arabic voice, the console reports that explicitly.
 
 Optional `.env` settings:
 

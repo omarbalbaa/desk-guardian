@@ -69,18 +69,18 @@ class ArabicGuardianTests(unittest.TestCase):
         )
         guardian.generate_message.assert_called_once()
 
-    def test_arabic_orpheus_failure_falls_back_to_system_speech(self):
+    def test_arabic_orpheus_failure_queues_the_same_arabic_text(self):
         guardian = ArabicGuardian.__new__(ArabicGuardian)
         guardian.speak_arabic = Mock(side_effect=RuntimeError("quota exceeded"))
-        guardian.english_fallback = Mock(return_value="Alex! Keep going.")
         guardian.publish_message = Mock()
         payload = {"name": "Alex"}
 
         with redirect_stdout(StringIO()):
             guardian.deliver_message("back", payload, "رجعت أخيراً")
 
-        guardian.english_fallback.assert_called_once_with(payload)
-        guardian.publish_message.assert_called_once_with("Alex! Keep going.")
+        guardian.publish_message.assert_called_once_with(
+            "رجعت أخيراً", voice_language="ar"
+        )
 
     def test_speaks_arabic_with_configured_orpheus_model_and_voice(self):
         guardian = ArabicGuardian.__new__(ArabicGuardian)
