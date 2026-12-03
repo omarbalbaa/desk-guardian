@@ -1,0 +1,4 @@
+pyserial
+groq
+python-dotenv
+pyttsx3
