@@ -24,7 +24,7 @@ const uint8_t LED_G = 3, LED_Y = 4, LED_R = 5;
 const int THRESHOLD_CM = 60;
 
 const unsigned long SAMPLE_MS = 150;          // how often we measure
-const unsigned long GRACE_MS = 10000;         // leaning back doesn't count
+const unsigned long GRACE_MS = 5000;          // brief movements don't count
 const unsigned long RETURN_CONFIRM_MS = 1000; // must be back this long
 
 enum State { PRESENT, GRACE, AWAY };
