@@ -1,18 +1,20 @@
 import queue
 import threading
 import unittest
+import wave
 from contextlib import redirect_stdout
 from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-import guardian as guardian_module
-from guardian import Guardian
+import guardian as entrypoint
+from guardian_english import EnglishGuardian, english_fallback
+from guardian_shared import GuardianRuntime, play_orpheus_wav
 
 
 class GuardianMessageTests(unittest.TestCase):
     def setUp(self):
-        self.guardian = Guardian.__new__(Guardian)
+        self.guardian = GuardianRuntime.__new__(GuardianRuntime)
         self.guardian.breaks_today = 2
         self.guardian.client = SimpleNamespace(
             chat=SimpleNamespace(
@@ -21,7 +23,7 @@ class GuardianMessageTests(unittest.TestCase):
                         return_value=SimpleNamespace(
                             choices=[
                                 SimpleNamespace(
-                                    message=SimpleNamespace(content="Where'd you dash off to?"),
+                                    message=SimpleNamespace(content="Alex! Keep going; 12 minutes to your break."),
                                     finish_reason="stop",
                                 )
                             ]
@@ -33,11 +35,16 @@ class GuardianMessageTests(unittest.TestCase):
 
     def test_gpt_oss_request_uses_low_reasoning_and_user_prompt(self):
         text = self.guardian.generate_message(
-            "Speak naturally.",
-            {"event": "left", "recent_lines": ["A previous line"]},
+            "Call the user by name.",
+            {
+                "event": "left",
+                "name": "Alex",
+                "minutes_until_next_break": 12,
+                "recent_lines": ["A previous line"],
+            },
         )
 
-        self.assertEqual(text, "Where'd you dash off to?")
+        self.assertEqual(text, "Alex! Keep going; 12 minutes to your break.")
         kwargs = self.guardian.client.chat.completions.create.call_args.kwargs
         self.assertEqual(kwargs["reasoning_effort"], "low")
         self.assertEqual(kwargs["max_completion_tokens"], 1024)
@@ -45,6 +52,7 @@ class GuardianMessageTests(unittest.TestCase):
         self.assertEqual(len(kwargs["messages"]), 1)
         self.assertEqual(kwargs["messages"][0]["role"], "user")
         self.assertIn("A previous line", kwargs["messages"][0]["content"])
+        self.assertIn("12", kwargs["messages"][0]["content"])
 
     def test_empty_model_response_reports_finish_reason(self):
         self.guardian.client.chat.completions.create.return_value = SimpleNamespace(
@@ -57,21 +65,115 @@ class GuardianMessageTests(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(RuntimeError, "finish_reason='length'"):
-            self.guardian.generate_message("Speak naturally.", {"event": "left"})
+            self.guardian.generate_message("Call the user by name.", {"event": "left"})
 
-    def test_fallback_avoids_recent_line_and_includes_away_duration(self):
-        recent_line = "You've been away 2.5 minutes; your desk is starting to miss you."
-        payload = {
-            "away_minutes": 2.5,
-            "breaks_today": 2,
-            "recent_lines": [recent_line],
-        }
+    def test_build_payload_calculates_countdown_from_deadline(self):
+        guardian = GuardianRuntime.__new__(GuardianRuntime)
+        guardian.name = "Alex"
+        guardian.next_break_at = 120
+        guardian.breaks_today = 1
+        guardian.recent = []
+        guardian.recent_lock = threading.Lock()
 
-        with patch("guardian.random.choice", side_effect=lambda choices: choices[0]):
-            text = self.guardian.fallback_message("away", payload)
+        with patch("guardian_shared.time.monotonic", return_value=90):
+            payload = guardian.build_payload("left", {})
 
-        self.assertNotEqual(text, recent_line)
-        self.assertIn("2.5 minutes", text)
+        self.assertEqual(payload["name"], "Alex")
+        self.assertEqual(payload["minutes_until_next_break"], 0.5)
+        self.assertFalse(payload["next_break_due"])
+
+    def test_countdown_resets_after_manual_break(self):
+        guardian = GuardianRuntime.__new__(GuardianRuntime)
+        guardian.break_until = 100
+        guardian.break_interval_seconds = 60
+        guardian.away_since = None
+        guardian.send = Mock()
+
+        with (
+            patch("guardian_shared.time.time", return_value=101),
+            patch("guardian_shared.time.monotonic", return_value=500),
+        ):
+            guardian.tick()
+
+        self.assertEqual(guardian.next_break_at, 560)
+        guardian.send.assert_called_once_with("BREAK:0")
+
+    def test_english_fallback_uses_name_and_countdown(self):
+        self.assertEqual(
+            english_fallback(
+                "Alex", {"next_break_due": False, "minutes_until_next_break": 12}
+            ),
+            "Alex! Keep it up; your next break is in 12 minutes.",
+        )
+
+    def test_english_fallback_says_when_break_is_due(self):
+        self.assertEqual(
+            english_fallback(
+                "Alex", {"next_break_due": True, "minutes_until_next_break": 0}
+            ),
+            "Alex! Your next break is due now—nice work getting here.",
+        )
+
+    def test_english_orpheus_failure_queues_system_speech(self):
+        guardian = EnglishGuardian.__new__(EnglishGuardian)
+        guardian.speak_english = Mock(side_effect=RuntimeError("TTS unavailable"))
+        guardian.publish_message = Mock()
+
+        with redirect_stdout(StringIO()):
+            guardian.deliver_message(
+                "left", {}, "Alex! Keep going; 12 minutes until your break."
+            )
+
+        guardian.publish_message.assert_called_once_with(
+            "Alex! Keep going; 12 minutes until your break."
+        )
+
+    def test_english_speech_uses_configured_orpheus_model_and_voice(self):
+        guardian = EnglishGuardian.__new__(EnglishGuardian)
+        guardian.client = Mock()
+        guardian.tts_model = "canopylabs/orpheus-v1-english"
+        guardian.tts_voice = "troy"
+
+        with patch("guardian_english.play_orpheus_wav") as play:
+            guardian.speak_english("Alex! Keep it up.")
+
+        play.assert_called_once_with(
+            guardian.client,
+            "canopylabs/orpheus-v1-english",
+            "troy",
+            "[cheerfully calling out] Alex! Keep it up.",
+            "orpheus",
+        )
+
+    def test_orpheus_invalid_wav_is_rejected(self):
+        response = Mock()
+
+        def write_invalid_wave(path):
+            with wave.open(path, "wb") as audio_file:
+                audio_file.setnchannels(1)
+                audio_file.setsampwidth(2)
+                audio_file.setframerate(4)
+                audio_file.writeframes(b"\x01\x00" * 8)
+
+        response.write_to_file.side_effect = write_invalid_wave
+        client = SimpleNamespace(
+            audio=SimpleNamespace(
+                speech=SimpleNamespace(create=Mock(return_value=response))
+            )
+        )
+        fake_winsound = SimpleNamespace(SND_FILENAME=1, PlaySound=Mock())
+
+        with patch.dict("sys.modules", {"winsound": fake_winsound}):
+            with self.assertRaisesRegex(RuntimeError, "sample rate"):
+                play_orpheus_wav(
+                    client,
+                    "canopylabs/orpheus-v1-english",
+                    "troy",
+                    "Alex! Keep going.",
+                    "orpheus",
+                )
+
+        fake_winsound.PlaySound.assert_not_called()
 
     def test_shutdown_drains_and_speaks_every_queued_message(self):
         engine = SimpleNamespace(
@@ -79,30 +181,94 @@ class GuardianMessageTests(unittest.TestCase):
             say=Mock(),
             runAndWait=Mock(),
         )
-        self.guardian.speech = queue.Queue()
-        self.guardian.speech.put("First message")
-        self.guardian.speech.put("Second message")
-        self.guardian.request_lock = threading.Lock()
-        self.guardian.shutdown_lock = threading.Lock()
-        self.guardian.closing = False
-        self.guardian.closed = False
-        self.guardian.speech_thread = threading.Thread(
-            target=self.guardian._speech_worker,
+        guardian = GuardianRuntime.__new__(GuardianRuntime)
+        guardian.speech = queue.Queue()
+        guardian.speech.put("First message")
+        guardian.speech.put("Second message")
+        guardian.request_lock = threading.Lock()
+        guardian.shutdown_lock = threading.Lock()
+        guardian.closing = False
+        guardian.closed = False
+        guardian.speech_thread = threading.Thread(
+            target=guardian._speech_worker,
             daemon=True,
         )
 
-        with patch.object(
-            guardian_module,
-            "pyttsx3",
+        with patch(
+            "guardian_shared.pyttsx3",
             SimpleNamespace(init=Mock(return_value=engine)),
         ), redirect_stdout(StringIO()):
-            self.guardian.speech_thread.start()
-            self.guardian.shutdown()
+            guardian.speech_thread.start()
+            guardian.shutdown()
 
         self.assertEqual(engine.say.call_count, 2)
         self.assertEqual(engine.runAndWait.call_count, 2)
-        self.assertFalse(self.guardian.speech_thread.is_alive())
-        self.assertEqual(self.guardian.speech.unfinished_tasks, 0)
+        self.assertFalse(guardian.speech_thread.is_alive())
+        self.assertEqual(guardian.speech.unfinished_tasks, 0)
+
+
+class EntryPointTests(unittest.TestCase):
+    def test_entrypoint_dispatches_selected_language_and_inputs(self):
+        english = Mock()
+        arabic = Mock()
+        with (
+            patch.object(entrypoint, "EnglishGuardian", return_value=english) as english_type,
+            patch.object(entrypoint, "ArabicGuardian", return_value=arabic),
+        ):
+            entrypoint.main(
+                [
+                    "--port",
+                    "COM5",
+                    "--name",
+                    "Alex",
+                    "--next-break-minutes",
+                    "12",
+                    "--language",
+                    "english",
+                ]
+            )
+
+        english_type.assert_called_once_with("COM5", "Alex", 12.0)
+        english.run.assert_called_once_with(False)
+        english.shutdown.assert_called_once()
+        arabic.run.assert_not_called()
+
+    def test_entrypoint_dispatches_arabic_mode(self):
+        arabic = Mock()
+        with patch.object(
+            entrypoint, "ArabicGuardian", return_value=arabic
+        ) as arabic_type:
+            entrypoint.main(
+                [
+                    "--port",
+                    "COM5",
+                    "--name",
+                    "Alex",
+                    "--next-break-minutes",
+                    "12",
+                    "--language",
+                    "arabic",
+                ]
+            )
+
+        arabic_type.assert_called_once_with("COM5", "Alex", 12.0)
+        arabic.run.assert_called_once_with(False)
+        arabic.shutdown.assert_called_once()
+
+    def test_next_break_minutes_must_be_positive(self):
+        with self.assertRaises(SystemExit):
+            entrypoint.build_parser().parse_args(
+                [
+                    "--port",
+                    "COM5",
+                    "--name",
+                    "Alex",
+                    "--next-break-minutes",
+                    "0",
+                    "--language",
+                    "english",
+                ]
+            )
 
 
 if __name__ == "__main__":

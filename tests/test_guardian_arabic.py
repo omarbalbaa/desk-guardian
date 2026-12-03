@@ -1,83 +1,111 @@
-import unittest
 import threading
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from guardian_arabic import ArabicGuardian
+from guardian_english import english_fallback
 
 
-class ArabicFallbackTests(unittest.TestCase):
-    def test_orpheus_failure_uses_personalized_english_and_local_speech(self):
-        guardian = ArabicGuardian.__new__(ArabicGuardian)
-        guardian.speak_arabic = Mock(side_effect=RuntimeError("quota exceeded"))
-        guardian.english_fallback = Mock(return_value="Your chair was getting lonely.")
-        guardian.publish_message = Mock()
-        payload = {"event": "back", "away_minutes": 4.0}
-
-        guardian.deliver_arabic("back", payload, "رجعت أخيراً")
-
-        guardian.english_fallback.assert_called_once_with("back", payload)
-        guardian.publish_message.assert_called_once_with(
-            "Your chair was getting lonely."
-        )
-
-    def test_arabic_generation_error_attempts_personalized_english(self):
+class ArabicGuardianTests(unittest.TestCase):
+    def test_arabic_generation_error_uses_personalized_english_fallback(self):
         guardian = ArabicGuardian.__new__(ArabicGuardian)
         guardian.request_lock = threading.Lock()
         guardian.closing = False
-        guardian.arabic_system = "Write Saudi Arabic."
-        guardian.system = "Write natural English."
-        guardian.build_payload = Mock(return_value={"event": "left"})
-        guardian.generate_message = Mock(
-            side_effect=[RuntimeError("Arabic generation failed"), "Where'd you dash off to?"]
+        guardian.system = "Write Arabic."
+        guardian.name = "Alex"
+        guardian.build_payload = Mock(
+            return_value={
+                "event": "left",
+                "name": "Alex",
+                "next_break_due": False,
+                "minutes_until_next_break": 12,
+            }
         )
+        guardian.generate_message = Mock(side_effect=RuntimeError("API unavailable"))
+        guardian.english_fallback = Mock(return_value="Alex! Keep going.")
         guardian.publish_message = Mock()
 
-        guardian.ask("left")
+        with redirect_stdout(StringIO()):
+            guardian.ask("left")
 
-        self.assertEqual(guardian.generate_message.call_count, 2)
-        guardian.publish_message.assert_called_once_with("Where'd you dash off to?")
+        guardian.english_fallback.assert_called_once()
+        guardian.publish_message.assert_called_once_with("Alex! Keep going.")
+
+    def test_non_arabic_model_response_is_rejected(self):
+        guardian = ArabicGuardian.__new__(ArabicGuardian)
+        guardian.system = "Write Arabic."
+        guardian.generate_message = Mock(return_value="Alex, keep going.")
+
+        with self.assertRaisesRegex(RuntimeError, "no Arabic-script text"):
+            guardian.generate_for_event("left", {"name": "Alex"})
+
+    def test_arabic_message_over_limit_is_rejected(self):
+        guardian = ArabicGuardian.__new__(ArabicGuardian)
+        guardian.system = "Write Arabic."
+        guardian.generate_message = Mock(return_value="ع" * 201)
+
+        with self.assertRaisesRegex(RuntimeError, "200-character limit"):
+            guardian.generate_for_event("left", {"name": "Alex"})
 
     def test_english_fallback_uses_local_template_if_groq_fails(self):
         guardian = ArabicGuardian.__new__(ArabicGuardian)
-        guardian.system = "Use a natural English voice."
+        guardian.name = "Alex"
         guardian.generate_message = Mock(side_effect=RuntimeError("API unavailable"))
-        guardian.fallback_message = Mock(return_value="You have been away for a while.")
 
-        text = guardian.english_fallback("away", {"away_minutes": 3.0})
+        with redirect_stdout(StringIO()):
+            text = guardian.english_fallback(
+                {
+                    "next_break_due": False,
+                    "minutes_until_next_break": 3,
+                }
+            )
 
-        self.assertEqual(text, "You have been away for a while.")
-        guardian.fallback_message.assert_called_once_with(
-            "away", {"away_minutes": 3.0}
+        self.assertEqual(
+            text,
+            "Alex! Keep it up; your next break is in 3 minutes.",
         )
+        guardian.generate_message.assert_called_once()
+
+    def test_arabic_orpheus_failure_falls_back_to_system_speech(self):
+        guardian = ArabicGuardian.__new__(ArabicGuardian)
+        guardian.speak_arabic = Mock(side_effect=RuntimeError("quota exceeded"))
+        guardian.english_fallback = Mock(return_value="Alex! Keep going.")
+        guardian.publish_message = Mock()
+        payload = {"name": "Alex"}
+
+        with redirect_stdout(StringIO()):
+            guardian.deliver_message("back", payload, "رجعت أخيراً")
+
+        guardian.english_fallback.assert_called_once_with(payload)
+        guardian.publish_message.assert_called_once_with("Alex! Keep going.")
 
     def test_speaks_arabic_with_configured_orpheus_model_and_voice(self):
         guardian = ArabicGuardian.__new__(ArabicGuardian)
+        guardian.client = Mock()
         guardian.tts_model = "canopylabs/orpheus-arabic-saudi"
         guardian.tts_voice = "fahad"
-        audio_response = Mock()
 
-        def write_wave(path):
-            with open(path, "wb") as audio_file:
-                audio_file.write(b"\0" * 44)
-
-        audio_response.write_to_file.side_effect = write_wave
-        create = Mock(return_value=audio_response)
-        guardian.client = SimpleNamespace(
-            audio=SimpleNamespace(speech=SimpleNamespace(create=create))
-        )
-        fake_winsound = SimpleNamespace(SND_FILENAME=1, PlaySound=Mock())
-
-        with patch.dict("sys.modules", {"winsound": fake_winsound}):
+        with patch("guardian_arabic.play_orpheus_wav") as play:
             guardian.speak_arabic("رجعت أخيراً")
 
-        create.assert_called_once_with(
-            model="canopylabs/orpheus-arabic-saudi",
-            voice="fahad",
-            input="رجعت أخيراً",
-            response_format="wav",
+        play.assert_called_once_with(
+            guardian.client,
+            "canopylabs/orpheus-arabic-saudi",
+            "fahad",
+            "رجعت أخيراً",
+            "orpheus",
         )
-        fake_winsound.PlaySound.assert_called_once()
+
+    def test_english_fallback_generation_uses_name_and_countdown(self):
+        self.assertEqual(
+            english_fallback(
+                "Alex", {"next_break_due": False, "minutes_until_next_break": 5}
+            ),
+            "Alex! Keep it up; your next break is in 5 minutes.",
+        )
 
 
 if __name__ == "__main__":

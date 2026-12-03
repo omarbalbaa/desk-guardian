@@ -15,41 +15,45 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-Set `GROQ_API_KEY` in the project `.env` file. Both modes use
-`openai/gpt-oss-20b` for personalized text.
+Set `GROQ_API_KEY` in the project `.env` file. GPT-OSS generates short
+personalized callouts using your name and the countdown to your next break.
 
-## English mode
+## Run Desk Guardian
 
-GPT-OSS writes contextual English messages, which are spoken locally with
-`pyttsx3`:
-
-```powershell
-python guardian.py --port COM5
-```
-
-## Arabic mode
-
-GPT-OSS writes conversational Saudi Arabic and Orpheus speaks it. If Orpheus
-TTS or WAV playback fails, the same running process asks GPT-OSS for a
-personalized English version and speaks it with `pyttsx3`. If chat generation
-also fails, it uses an event-aware local fallback message.
+The entry point requires your name, the minutes until your next break, and a
+language. The serial port is still required to connect to the Arduino:
 
 ```powershell
-python guardian_arabic.py --port COM5
+python guardian.py --port COM5 --name Alex --next-break-minutes 25 --language english
 ```
 
-The Arabic TTS model and voice can be changed with `GROQ_TTS_MODEL` and
-`ORPHEUS_ARABIC_VOICE` in `.env`. The default voice is `fahad`.
+Choose `arabic` for Saudi Arabic output:
+
+```powershell
+python guardian.py --port COM5 --name Alex --next-break-minutes 25 --language arabic
+```
+
+English speech uses `canopylabs/orpheus-v1-english`; if Orpheus or WAV playback
+fails, the same message is spoken with the local system voice through
+`pyttsx3`. Arabic speech uses `canopylabs/orpheus-arabic-saudi`; if it fails,
+GPT-OSS generates an English version and the local system voice speaks it.
+
+Optional `.env` settings:
+
+- `GROQ_ENGLISH_TTS_MODEL` (default `canopylabs/orpheus-v1-english`)
+- `ORPHEUS_ENGLISH_VOICE` (default `troy`)
+- `GROQ_TTS_MODEL` (default `canopylabs/orpheus-arabic-saudi`)
+- `ORPHEUS_ARABIC_VOICE` (default `fahad`)
+
 Orpheus usage is metered; check [Groq's current Orpheus documentation](https://console.groq.com/docs/text-to-speech/orpheus)
-for pricing, supported voices, and account limits.
+for pricing and supported voices.
 
 ## Commands
 
-While either mode is running:
+While running:
 
 - `break 5` pauses guarding for five minutes.
-- `persona pirate` changes the personality.
-- `summary` gives an end-of-day verdict.
+- `summary` requests another short personalized callout.
 - `quit` exits.
 
-For distance calibration, run either script with `--calibrate`.
+For distance calibration, add `--calibrate` to the command.
