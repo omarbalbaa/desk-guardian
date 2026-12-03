@@ -1,16 +1,18 @@
+import asyncio
 import queue
 import threading
 import unittest
 import wave
 from contextlib import redirect_stdout
 from io import StringIO
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
 import guardian as entrypoint
 from guardian_english import EnglishGuardian, english_fallback
 from guardian_shared import (
     GuardianRuntime,
+    _synthesize_with_onecore,
     find_arabic_voice,
     play_orpheus_wav,
 )
@@ -118,6 +120,16 @@ class GuardianMessageTests(unittest.TestCase):
             "Alex! Your next break is due now—nice work getting here.",
         )
 
+    def test_english_fallback_reflects_departure_and_return_events(self):
+        self.assertEqual(
+            english_fallback("Alex", {"event": "left"}),
+            "Alex! Where are you headed?",
+        )
+        self.assertEqual(
+            english_fallback("Alex", {"event": "back"}),
+            "Alex! There you are—glad you're back.",
+        )
+
     def test_english_orpheus_failure_queues_system_speech(self):
         guardian = EnglishGuardian.__new__(EnglishGuardian)
         guardian.speak_english = Mock(side_effect=RuntimeError("TTS unavailable"))
@@ -178,6 +190,59 @@ class GuardianMessageTests(unittest.TestCase):
                 )
 
         fake_winsound.PlaySound.assert_not_called()
+
+    def test_onecore_synthesis_closes_streams_after_reading_audio(self):
+        voice = SimpleNamespace(language="ar-SA", display_name="Arabic")
+        stream = SimpleNamespace(
+            size=4,
+            get_input_stream_at=Mock(return_value=object()),
+            close=Mock(),
+        )
+        readers = []
+
+        class FakeSpeechSynthesizer:
+            all_voices = [voice]
+
+            def __init__(self):
+                self.voice = None
+
+            async def synthesize_text_to_stream_async(self, text):
+                return stream
+
+        class FakeDataReader:
+            def __init__(self, input_stream):
+                self.close = Mock()
+                readers.append(self)
+
+            async def load_async(self, size):
+                self.size = size
+
+            def read_bytes(self, audio_data):
+                audio_data[:] = b"RIFF"
+
+        speechsynthesis = ModuleType("winrt.windows.media.speechsynthesis")
+        speechsynthesis.SpeechSynthesizer = FakeSpeechSynthesizer
+        streams = ModuleType("winrt.windows.storage.streams")
+        streams.DataReader = FakeDataReader
+
+        with patch.dict(
+            "sys.modules",
+            {
+                "winrt": ModuleType("winrt"),
+                "winrt.windows": ModuleType("winrt.windows"),
+                "winrt.windows.media": ModuleType("winrt.windows.media"),
+                "winrt.windows.media.speechsynthesis": speechsynthesis,
+                "winrt.windows.storage": ModuleType("winrt.windows.storage"),
+                "winrt.windows.storage.streams": streams,
+            },
+        ):
+            voice_name, audio_data = asyncio.run(
+                _synthesize_with_onecore("مرحبا")
+            )
+
+        self.assertEqual((voice_name, audio_data), ("Arabic", b"RIFF"))
+        readers[0].close.assert_called_once_with()
+        stream.close.assert_called_once_with()
 
     def test_shutdown_drains_and_speaks_every_queued_message(self):
         engine = SimpleNamespace(

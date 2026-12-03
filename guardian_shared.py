@@ -112,10 +112,18 @@ async def _synthesize_with_onecore(text):
     synthesizer = SpeechSynthesizer()
     synthesizer.voice = voice
     stream = await synthesizer.synthesize_text_to_stream_async(text)
-    reader = DataReader(stream.get_input_stream_at(0))
-    await reader.load_async(stream.size)
-    audio_data = bytearray(stream.size)
-    reader.read_bytes(audio_data)
+    reader = None
+    try:
+        reader = DataReader(stream.get_input_stream_at(0))
+        await reader.load_async(stream.size)
+        audio_data = bytearray(stream.size)
+        reader.read_bytes(audio_data)
+    finally:
+        try:
+            if reader is not None:
+                reader.close()
+        finally:
+            stream.close()
     return voice.display_name, bytes(audio_data)
 
 

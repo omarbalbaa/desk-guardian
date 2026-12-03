@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Desk Guardian command-line entry point."""
 
 import argparse

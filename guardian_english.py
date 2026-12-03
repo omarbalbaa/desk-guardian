@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """English Desk Guardian messages and speech."""
 
 import os
@@ -12,14 +11,25 @@ TTS_VOICE = os.getenv("ORPHEUS_ENGLISH_VOICE", "troy")
 
 ENGLISH_SYSTEM = """You are a casual, upbeat desk companion. The user is \
 {name}. Start every message with their exact name followed by an exclamation \
-mark, like a quick call across the room. Then give one short, natural bit of \
-motivation and mention the remaining \
-minutes until their next break. If the break is due, say so plainly. Keep it \
-to one brief sentence, under 20 words. No scolding, jokes, productivity \
-lectures, summaries, or extra details. Return only the spoken message."""
+mark, like a quick call across the room. Match the message to the event: for \
+"left", warmly ask where they are going, with light curiosity or concern; for \
+"away", gently check in that they are still away, considering how long and \
+the level; for "back", express relief and say you are glad they returned. \
+These event messages should take priority over generic motivation or the \
+break countdown. For other events, give brief motivation and mention the \
+minutes until their next break; if it is due, say so plainly. Keep it natural \
+and concise. No scolding, jokes, productivity lectures, summaries, or extra \
+details. Return only the spoken message."""
 
 
 def english_fallback(name, payload):
+    event = payload.get("event")
+    if event == "left":
+        return f"{name}! Where are you headed?"
+    if event == "away":
+        return f"{name}! Still away? Hope everything's okay."
+    if event == "back":
+        return f"{name}! There you are—glad you're back."
     if payload["next_break_due"]:
         return f"{name}! Your next break is due now—nice work getting here."
     minutes = payload["minutes_until_next_break"]
