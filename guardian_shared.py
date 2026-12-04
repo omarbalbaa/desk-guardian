@@ -220,18 +220,8 @@ class GuardianRuntime:
             )
         return text.strip()
 
-    def fallback_message(self, event, payload):
-        name = payload["name"]
-        if payload["next_break_due"]:
-            return f"{name}! Keep going—you've earned your next break."
-        minutes = payload["minutes_until_next_break"]
-        return (
-            f"{name}! Keep it up; your next break is in "
-            f"{minutes:g} minutes."
-        )
-
-    def generation_fallback(self, event, payload):
-        return self.fallback_message(event, payload)
+    def handle_generation_error(self, error):
+        print(f"[llm error] {error}; no message sent")
 
     def deliver_message(self, event, payload, text):
         raise NotImplementedError
@@ -258,9 +248,7 @@ class GuardianRuntime:
             try:
                 text = self.generate_for_event(event, payload)
             except Exception as error:
-                print(f"[llm error] {error}")
-                text = self.generation_fallback(event, payload)
-                self.publish_message(text)
+                self.handle_generation_error(error)
                 return
             self.deliver_message(event, payload, text)
         finally:

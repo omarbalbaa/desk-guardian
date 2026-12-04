@@ -9,7 +9,7 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
 import guardian as entrypoint
-from guardian_english import EnglishGuardian, english_fallback
+from guardian_english import EnglishGuardian
 from guardian_shared import (
     GuardianRuntime,
     _synthesize_with_onecore,
@@ -104,31 +104,22 @@ class GuardianMessageTests(unittest.TestCase):
         self.assertEqual(guardian.next_break_at, 560)
         guardian.send.assert_called_once_with("BREAK:0")
 
-    def test_english_fallback_uses_name_and_countdown(self):
-        self.assertEqual(
-            english_fallback(
-                "Alex", {"next_break_due": False, "minutes_until_next_break": 12}
-            ),
-            "Alex! Keep it up; your next break is in 12 minutes.",
+    def test_generation_error_does_not_send_fallback_message(self):
+        guardian = EnglishGuardian.__new__(EnglishGuardian)
+        guardian.request_lock = threading.Lock()
+        guardian.closing = False
+        guardian.build_payload = Mock(return_value={"event": "left"})
+        guardian.generate_for_event = Mock(
+            side_effect=RuntimeError("API unavailable")
         )
+        guardian.publish_message = Mock()
 
-    def test_english_fallback_says_when_break_is_due(self):
-        self.assertEqual(
-            english_fallback(
-                "Alex", {"next_break_due": True, "minutes_until_next_break": 0}
-            ),
-            "Alex! Your next break is due now—nice work getting here.",
-        )
+        with redirect_stdout(StringIO()) as output:
+            guardian.ask("left")
 
-    def test_english_fallback_reflects_departure_and_return_events(self):
-        self.assertEqual(
-            english_fallback("Alex", {"event": "left"}),
-            "Alex! Where are you headed?",
-        )
-        self.assertEqual(
-            english_fallback("Alex", {"event": "back"}),
-            "Alex! There you are—glad you're back.",
-        )
+        guardian.publish_message.assert_not_called()
+        self.assertIn("API unavailable", output.getvalue())
+        self.assertIn("no message sent", output.getvalue())
 
     def test_english_orpheus_failure_queues_system_speech(self):
         guardian = EnglishGuardian.__new__(EnglishGuardian)

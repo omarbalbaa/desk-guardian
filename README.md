@@ -17,6 +17,8 @@ python -m pip install -r requirements.txt
 
 Set `GROQ_API_KEY` in the project `.env` file. GPT-OSS generates short
 personalized callouts using your name and the countdown to your next break.
+If message generation fails in either language, the error is reported and no
+fallback message is sent.
 
 ## Run Desk Guardian
 

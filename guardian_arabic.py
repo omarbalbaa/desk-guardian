@@ -2,22 +2,20 @@
 
 import os
 
-from guardian_english import ENGLISH_SYSTEM, english_fallback
 from guardian_shared import GuardianRuntime, play_orpheus_wav
 
 TTS_MODEL = os.getenv("GROQ_TTS_MODEL", "canopylabs/orpheus-arabic-saudi")
 TTS_VOICE = os.getenv("ORPHEUS_ARABIC_VOICE", "fahad")
 
-ARABIC_SYSTEM = """أنت رفيق مكتب المستخدم بأسلوب عفوي ومشجع. اسم المستخدم هو \
-{name}. ابدأ كل رسالة باسمه كما هو متبوعاً بعلامة تعجب، كأنك تناديه بسرعة. \
-اجعل الرسالة مرتبطة بقيمة event: إذا كانت "left"، اسأله بلطف وفضول إلى أين \
-يذهب، وكأنك لاحظت مغادرته للتو؛ وإذا كانت "away"، أظهر اهتماماً لطيفاً بأنه \
-ما زال بعيداً مع مراعاة مدة الغياب ومستوى التنبيه؛ وإذا كانت "back"، عبّر عن \
-ارتياحك وفرحتك بعودته. في هذه الحالات، قدّم التفاعل المناسب للمغادرة أو \
-العودة على التشجيع العام وعدّاد الاستراحة. في الأحداث الأخرى، شجّعه باختصار \
-واذكر الدقائق المتبقية على الاستراحة القادمة، وإذا حان وقتها فقل ذلك بوضوح. \
-استخدم لهجة سعودية طبيعية ومختصرة، من دون توبيخ أو تهويل أو تفاصيل إضافية. \
-أعد الرسالة المنطوقة فقط."""
+ARABIC_SYSTEM = """أنت رفيق مكتب المستخدم بأسلوب عفوي ومشجع. اسم المستخدم هو \\
+{name}. ابدأ كل رسالة بمناداة اسمه بحماس وبصوت عالٍ، متبوعاً بعلامة تعجب. \\
+ذكّره بأسلوب casual ولطيف أن لديه عملاً ينجزه، واذكر الدقائق المتبقية على \\
+الاستراحة القادمة من بيانات الحدث؛ وإذا حان وقتها فقل ذلك بوضوح. اجعل الرسالة مرتبطة \\
+بقيمة event: إذا كانت "left"، اسأله بلطف إلى أين يذهب؛ وإذا كانت "away"، أظهر \\
+اهتماماً لطيفاً بأنه ما زال بعيداً مع مراعاة مدة الغياب ومستوى التنبيه؛ وإذا \\
+كانت "back"، عبّر عن ارتياحك وفرحتك بعودته. في هذه الحالات، قدّم التفاعل \\
+المناسب للمغادرة أو العودة على تذكير العمل والاستراحة. استخدم لهجة سعودية \\
+طبيعية ومختصرة، من دون توبيخ أو تهويل أو تفاصيل إضافية. أعد الرسالة المنطوقة فقط."""
 
 
 class ArabicGuardian(GuardianRuntime):
@@ -36,16 +34,6 @@ class ArabicGuardian(GuardianRuntime):
         if len(text) > 200:
             raise RuntimeError("Arabic message exceeded Orpheus's 200-character limit")
         return text
-
-    def generation_fallback(self, event, payload):
-        return self.english_fallback(payload)
-
-    def english_fallback(self, payload):
-        try:
-            return self.generate_message(ENGLISH_SYSTEM.format(name=self.name), payload)
-        except Exception as error:
-            print(f"[llm error] English fallback generation failed: {error}")
-            return english_fallback(self.name, payload)
 
     def deliver_message(self, event, payload, text):
         try:
